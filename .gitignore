@@ -1,5 +1,7 @@
 /target
 /dist
 .env
+ops/ops.env
+__pycache__/
 *.state.json
 share-state.json

@@ -104,8 +104,95 @@ Traefik): with Traefik's default `providersThrottleDuration` (2 s) the outage pe
 one server-side tweak worth making is that Traefik flag; it is not required to stay under 3 s but removes the jitter.
 A cold first start (no previous container) took 3.6 s until the first 200.
 
-Backups: `/data/db.sqlite` (use `sqlite3 db.sqlite ".backup …"`) and `/data/symbols` are the only state worth keeping.
-Shares are ephemeral by design.
+Backups: see [Operations](#operations-on-the-server) below.
+Shares are ephemeral by design and never backed up.
+
+## Operations on the server
+
+Everything lives in [`ops/`](ops/) and is installed (idempotently) with:
+
+```fish
+scripts/install-ops.sh        # ops/ -> /opt/lemmata-relay/ops, /etc/cron.d/lemmata-relay, /etc/logrotate.d/lemmata-relay
+```
+
+It touches nothing else on the server. Log: `/var/log/lemmata-relay-ops.log` (weekly rotation, 8 kept).
+Alerts go to the server's existing ntfy topic (copied once into `/opt/lemmata-relay/ops/ops.env`, 0600) and, for the
+backup jobs, to the healthchecks.io helper `hc-ping` (slugs `lemmata-relay-backup`, `lemmata-relay-restore-test`).
+
+### Container hardening (docker-compose.yml)
+
+| | |
+| --- | --- |
+| user | `65532:65532` (distroless `nonroot`), no capabilities, `no-new-privileges` |
+| filesystem | `read_only: true`, no tmpfs: the `lemmata-relay-data` volume at `/data` is the only writable path |
+| limits | `cpus: 1.0`, `mem_limit: 512m` (+ `memswap_limit: 512m`, i.e. no swap), `pids_limit: 256` |
+| image | tag pinned: `deploy.sh` writes the exact tag into the server's compose file (no `latest`); base images pinned by digest in the `Dockerfile`; watchtower disabled for the container (the image has no registry) |
+| logs | `json-file`, `max-size: 5m`, `max-file: 3` (15 MB max) |
+
+### Backups and restore
+
+| When (UTC) | What |
+| --- | --- |
+| daily 01:30 | `ops/relay-backup.sh`: online-safe `sqlite3 .backup` of `db.sqlite` + `rsync` of `symbols/` to `/var/backups/lemmata-relay/<stamp>/` |
+| Sunday 01:45 | `ops/relay-restore-test.sh`: restores the newest backup into a temp dir and boots the deployed image on it |
+
+* The copy is made while the relay runs (SQLite backup API, no downtime). **Shares and comments are deleted from the copy
+  and VACUUMed out**: they are promised to be hard-deleted on expiry. A backup holds crash reports, crash groups, symbol
+  metadata and the symbol files. `symbols/` is hard-linked against the previous backup, so unchanged files cost nothing.
+* Each backup has a `MANIFEST` (row counts, source image) and `SHA256SUMS`, is integrity-checked before it is kept, and only
+  appears under its final name once complete.
+* Retention: 14 days, but the newest 3 are always kept (`BACKUP_KEEP_DAYS`, `BACKUP_KEEP_MIN`).
+* The restore test checks the checksums, `integrity_check`, `foreign_key_check`, row counts against the manifest, that
+  every symbols row has its files, then starts the deployed image on the copy (`--network none`, read-only, non-root)
+  and waits for its healthcheck. It never touches live data. Run it by hand any time:
+  `ssh root@89.149.215.17 /opt/lemmata-relay/ops/relay-restore-test.sh [<backup dir>]`.
+* Backups sit on the same disk as the relay. They are **not** in the server's nightly restic run (that script is
+  shared and was left alone); add `/var/backups/lemmata-relay` there for an off-site copy.
+
+**Restoring for real** (stops the relay; open review links are gone afterwards, as shares are not backed up):
+
+```fish
+ssh root@89.149.215.17 /opt/lemmata-relay/ops/relay-restore.sh /var/backups/lemmata-relay/<stamp> --yes
+```
+
+It verifies the backup first, moves the current data aside to `/var/backups/lemmata-relay/pre-restore-<stamp>/`
+(nothing is deleted), swaps in the restored tree, starts the relay and waits for healthy, and puts the old data back if the
+relay does not come up.
+
+### Monitoring
+
+`ops/relay-monitor.sh`, every 5 minutes:
+
+* **uptime**: `GET https://relay.lemmata.briggen.dev/api/v1/health` must be `200` with `status: ok`, and the container's own
+  healthcheck must be `healthy`. `degraded` (disk cap ≥ 90 %, janitor failing) also alerts. Two red runs in a row are needed,
+  so a deploy's ~2 s swap never pages anyone.
+* **disk**: alert when the filesystem holding the volume or the backups is at **≥ 80 %** (`DISK_ALERT_PERCENT`).
+* Alerts fire on state changes only (red, then recovered), with a reminder every 6 h while still red.
+
+### Rotating `ADMIN_TOKEN` / `SYMBOLS_TOKEN`
+
+Both live only in `/opt/lemmata-relay/.env` (root, 0600). There is no grace period: the old token stops working when the
+container is re-created (~2 s blip, like a deploy).
+
+```fish
+ssh root@89.149.215.17 /opt/lemmata-relay/ops/rotate-token.sh ADMIN_TOKEN     # or SYMBOLS_TOKEN
+```
+
+The script keeps a 0600 copy of the old file (`.env.bak-<stamp>`), writes a fresh 40-character token without printing it,
+re-creates the container from the pinned compose file and waits for healthy. Then:
+
+1. Read the new value (`ssh root@89.149.215.17 "sed -n 's/^ADMIN_TOKEN=//p' /opt/lemmata-relay/.env"`) and update its users:
+   * `ADMIN_TOKEN`: your password manager / the browser's saved Basic-auth login for `/admin`.
+   * `SYMBOLS_TOKEN`: the CI secret Lemmata's release pipeline uses for symbol uploads. Rotate it between releases, or
+     the next symbol upload fails with `401` until the secret is updated.
+2. Check: `/admin` gives `401` with the old token and `200` with the new one.
+3. Delete the backup: `ssh root@89.149.215.17 'rm /opt/lemmata-relay/.env.bak-*'`.
+
+Rotate both right away if a token may have leaked (shell history, logs, screen share), and at least once a year.
+
+By hand, without the script: edit `.env` on the server, then
+`cd /opt/lemmata-relay && docker compose up -d --no-deps --force-recreate relay`. A plain `restart` does **not** re-read
+`.env`.
 
 ## Development
 

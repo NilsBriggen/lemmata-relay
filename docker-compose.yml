@@ -4,9 +4,12 @@
 #   * secrets live in ./.env next to this file on the server (see .env.example), never in git
 #   * adjust the TRAEFIK_* defaults below to match the server's Traefik (they can also be set in
 #     .env), nothing else needs to change
+#   * the image tag is pinned: deploy.sh writes the exact tag it shipped into the server's copy of
+#     this file, so a manual `docker compose up -d` there always starts the deployed build (no
+#     `latest`). Locally, set RELAY_TAG yourself.
 services:
   relay:
-    image: lemmata-relay:${RELAY_TAG:-latest}
+    image: lemmata-relay:${RELAY_TAG:?RELAY_TAG is not set (scripts/deploy.sh pins it)}
     container_name: lemmata-relay
     restart: unless-stopped
     env_file: .env
@@ -17,13 +20,18 @@ services:
       - relay-data:/data
     networks:
       - traefik
-    # hardening: the relay only ever writes to /data
+    # hardening: non-root (uid 65532, set in the image and again here), read-only root filesystem,
+    # no tmpfs: /data (the volume) is the only writable path
+    user: "65532:65532"
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    pids_limit: 256
+    # explicit limits: 1 CPU, 512 MiB RAM and no swap on top, 256 processes/threads
+    cpus: 1.0
     mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
     # SIGTERM is handled (graceful shutdown, hard exit after 2 s); don't wait the default 10 s
     stop_grace_period: 5s
     healthcheck:
@@ -39,6 +47,8 @@ services:
         max-size: "5m"
         max-file: "3"
     labels:
+      # the image only exists on this server (no registry): keep watchtower away from it
+      com.centurylinklabs.watchtower.enable: "false"
       traefik.enable: "true"
       traefik.docker.network: "${TRAEFIK_NETWORK:-traefik}"
       traefik.http.routers.lemmata-relay.rule: "Host(`relay.lemmata.briggen.dev`)"

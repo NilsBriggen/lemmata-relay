@@ -1,0 +1,10 @@
+# /etc/cron.d/lemmata-relay  (installed by scripts/install-ops.sh; server clock is UTC)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# daily backup at 01:30 UTC, before the server-wide restic run at 02:00
+30 1 * * *   root  /opt/lemmata-relay/ops/relay-backup.sh       >> /var/log/lemmata-relay-ops.log 2>&1
+# weekly restore test of the newest backup (Sunday 01:45 UTC)
+45 1 * * 0   root  /opt/lemmata-relay/ops/relay-restore-test.sh >> /var/log/lemmata-relay-ops.log 2>&1
+# health + disk usage every 5 minutes (only logs/alerts on problems and state changes)
+*/5 * * * *  root  /opt/lemmata-relay/ops/relay-monitor.sh      >> /var/log/lemmata-relay-ops.log 2>&1

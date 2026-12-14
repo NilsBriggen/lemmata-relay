@@ -63,23 +63,36 @@ REV="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 git diff --quiet HEAD 2>/dev/null || REV="$REV-dirty"
 TAG="$REV-$(date +%Y%m%d%H%M%S)"
 say "building thin image lemmata-relay:$TAG"
-docker build -q -t "lemmata-relay:$TAG" -t lemmata-relay:latest .
+docker build -q -t "lemmata-relay:$TAG" .
+
+# The server's compose file gets the exact tag written in (pinned, no `latest`), so a manual
+# `docker compose up -d` or a token rotation on the server re-creates exactly this build.
+RENDERED="$(mktemp)"
+trap 'rm -f "$RENDERED"' EXIT
+sed -E "s/\\$\\{RELAY_TAG:\\?[^}]*\\}/$TAG/" docker-compose.yml >"$RENDERED"
+grep -q "image: lemmata-relay:$TAG\$" "$RENDERED" || die "could not pin the image tag in docker-compose.yml"
 
 # ---------------------------------------------------------------- 3. ship
+# the previous compose file is kept as docker-compose.yml.prev (rollback below, or by hand)
 if [ "$DEPLOY_MODE" = local ]; then
   mkdir -p "$DEPLOY_DIR"
-  cp docker-compose.yml "$DEPLOY_DIR/docker-compose.yml"
+  [ -f "$DEPLOY_DIR/docker-compose.yml" ] && cp -p "$DEPLOY_DIR/docker-compose.yml" "$DEPLOY_DIR/docker-compose.yml.prev"
+  cp "$RENDERED" "$DEPLOY_DIR/docker-compose.yml"
 else
   say "shipping image to $DEPLOY_HOST (gzip over ssh, no registry)"
   docker save "lemmata-relay:$TAG" | gzip -1 | ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" 'gunzip | docker load' >/dev/null
-  say "syncing docker-compose.yml"
-  ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" "mkdir -p '$DEPLOY_DIR'"
-  scp -q "${SSH_OPTS[@]}" docker-compose.yml "$DEPLOY_HOST:$DEPLOY_DIR/docker-compose.yml"
+  say "syncing docker-compose.yml (pinned to $TAG)"
+  ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" "mkdir -p '$DEPLOY_DIR' && cd '$DEPLOY_DIR' && \
+    { [ ! -f docker-compose.yml ] || cp -p docker-compose.yml docker-compose.yml.prev; }"
+  scp -q "${SSH_OPTS[@]}" "$RENDERED" "$DEPLOY_HOST:$DEPLOY_DIR/docker-compose.yml"
 fi
 
 # ---------------------------------------------------------------- 4. preflight (nothing swapped yet)
 remote "cd '$DEPLOY_DIR' && test -s .env" || die "$DEPLOY_DIR/.env is missing on the target (copy .env.example, fill in the tokens)"
-remote "cd '$DEPLOY_DIR' && RELAY_TAG='$TAG' docker compose config -q" || die "docker-compose.yml does not validate on the target"
+remote "cd '$DEPLOY_DIR' && docker compose config -q" || {
+  remote "cd '$DEPLOY_DIR' && [ -f docker-compose.yml.prev ] && cp -p docker-compose.yml.prev docker-compose.yml" || true
+  die "docker-compose.yml does not validate on the target (previous file restored, nothing swapped)"
+}
 PREVIOUS="$(remote "docker inspect --format '{{.Config.Image}}' lemmata-relay 2>/dev/null || true" | tr -d '\r')"
 
 # ---------------------------------------------------------------- 5. swap (the only moment that matters)
@@ -90,8 +103,10 @@ if [ "$MEASURE" = 1 ]; then
   say "probing $PUBLIC_URL/api/v1/health every 100 ms during the swap"
   (
     while :; do
+      # timestamp taken *before* the request, so a hanging probe cannot hide part of the outage
+      t="$(date +%s.%N)"
       code="$(curl -s ${CURL_OPTS:-} -o /dev/null -m 2 -w '%{http_code}' "$PUBLIC_URL/api/v1/health" || true)"
-      printf '%s %s\n' "$(date +%s.%N)" "${code:-000}"
+      printf '%s %s\n' "$t" "${code:-000}"
       sleep 0.1
     done
   ) >"$PROBE_LOG" 2>/dev/null &
@@ -101,7 +116,7 @@ fi
 
 say "swapping container: docker compose up -d --no-deps --force-recreate relay"
 SWAP_START="$(date +%s.%N)"
-remote "cd '$DEPLOY_DIR' && RELAY_TAG='$TAG' docker compose up -d --no-deps --force-recreate relay" >/dev/null
+remote "cd '$DEPLOY_DIR' && docker compose up -d --no-deps --force-recreate relay" >/dev/null
 
 # ---------------------------------------------------------------- 6. verify
 say "waiting for the container healthcheck"
@@ -117,8 +132,9 @@ if [ "$healthy" != 1 ]; then
   [ -n "$PROBE_PID" ] && kill "$PROBE_PID" 2>/dev/null || true
   remote "docker logs --tail 40 lemmata-relay" || true
   if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "lemmata-relay:$TAG" ]; then
-    say "new container is not healthy: rolling back to $PREVIOUS"
-    remote "cd '$DEPLOY_DIR' && RELAY_TAG='${PREVIOUS#lemmata-relay:}' docker compose up -d --no-deps --force-recreate relay" >/dev/null || true
+    say "new container is not healthy: rolling back to $PREVIOUS (docker-compose.yml.prev)"
+    # RELAY_TAG covers a .prev from before tags were pinned into the file
+    remote "cd '$DEPLOY_DIR' && cp -p docker-compose.yml.prev docker-compose.yml && RELAY_TAG='${PREVIOUS#lemmata-relay:}' docker compose up -d --no-deps --force-recreate relay" >/dev/null || true
   fi
   die "deploy failed: container did not become healthy"
 fi
@@ -152,8 +168,9 @@ if [ "$MEASURE" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------- 8. tidy
-# keep the three newest tags (plus whatever runs); old layers are tiny but not free
-remote "docker images lemmata-relay --format '{{.Tag}}' | grep -v '^latest\$' | sort -r | tail -n +4 | xargs -r -I{} docker rmi 'lemmata-relay:{}' >/dev/null 2>&1 || true"
+# keep the three newest tags by build time (tag names start with the git hash, so sorting them by
+# name is NOT chronological); the running image and the rollback target are always among them
+remote "docker images lemmata-relay --format '{{.CreatedAt}}|{{.Tag}}' | grep -v '|latest\$' | sort -r | tail -n +4 | cut -d'|' -f2 | xargs -r -I{} docker rmi 'lemmata-relay:{}' >/dev/null 2>&1 || true"
 
 say "deployed lemmata-relay:$TAG"
 exit "$RESULT"
