@@ -1,12 +1,14 @@
-//! Hourly hard-delete janitor: expired shares, old crash reports, orphaned files.
+//! Hourly hard-delete janitor: expired shares, old crash reports, orphaned files, and debug
+//! symbols outside the retention window (newest 5 stable + newest 2 pre-release versions).
 //!
 //! There are no soft deletes: rows are removed (SQLite `secure_delete` zeroes the pages),
 //! blob files are unlinked, and the WAL is truncated afterwards.
 
 use crate::app::Shared;
-use crate::config::CRASH_RETENTION_DAYS;
+use crate::config::{CRASH_RETENTION_DAYS, SYMBOL_KEEP_PRERELEASE, SYMBOL_KEEP_STABLE};
 use crate::db::Db;
 use crate::shares;
+use crate::symbols;
 use crate::util::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -16,12 +18,18 @@ use std::time::{Duration, SystemTime};
 const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)] // reports stored by older releases lack the newer counters
 pub struct Report {
     pub expired_shares: u64,
     pub old_crashes: u64,
     pub old_crash_groups: u64,
     pub orphan_files: u64,
     pub rate_buckets_pruned: u64,
+    /// Release versions whose symbols fell out of the retention window (rows + files).
+    pub pruned_symbol_versions: u64,
+    /// Symbol files removed (pruned versions, legacy raw `.orig`, stale `.tmp`, orphan indexes).
+    pub symbol_files_removed: u64,
+    pub symbol_bytes_freed: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,7 +100,41 @@ pub fn run_once(state: &Shared, now: i64) -> Result<Report, String> {
     // 3. blob files nobody points at (crash between file write and row insert, leftover temp files)
     report.orphan_files = sweep_orphan_blobs(state).map_err(|e| e.to_string())?;
 
-    // 4. housekeeping: forget idle rate-limit buckets, give freed pages back, truncate the WAL
+    // 4. symbols: retention window (rows first, then files), then legacy raw files, interrupted
+    //    writes and indexes without a row
+    let root = state.symbols_dir();
+    let versions: Vec<String> = state
+        .db
+        .with(|c| {
+            let mut stmt = c.prepare("SELECT DISTINCT version FROM symbols")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect()
+        })
+        .map_err(err)?;
+    let mut freed = symbols::Freed::default();
+    for version in symbols::versions_to_prune(&versions, SYMBOL_KEEP_STABLE, SYMBOL_KEEP_PRERELEASE) {
+        state
+            .db
+            .with(|c| c.execute("DELETE FROM symbols WHERE version = ?1", [&version]))
+            .map_err(err)?;
+        let gone = symbols::delete_version(&root, &version).map_err(|e| format!("pruning symbols {version}: {e}"))?;
+        tracing::info!(%version, files = gone.files, bytes = gone.bytes, "pruned symbols outside the retention window");
+        freed += gone;
+        report.pruned_symbol_versions += 1;
+    }
+    let known: HashSet<(String, String, String)> = state
+        .db
+        .with(|c| {
+            let mut stmt = c.prepare("SELECT version, target, name FROM symbols")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
+        .map_err(err)?;
+    freed += symbols::sweep_files(&root, &known, ORPHAN_GRACE).map_err(|e| format!("sweeping symbols: {e}"))?;
+    report.symbol_files_removed = freed.files;
+    report.symbol_bytes_freed = freed.bytes;
+
+    // 5. housekeeping: forget idle rate-limit buckets, give freed pages back, truncate the WAL
     report.rate_buckets_pruned = state.limiter.prune() as u64;
     state
         .db

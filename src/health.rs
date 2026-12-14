@@ -26,9 +26,8 @@ impl Usage {
 pub fn usage(state: &Shared) -> ApiResult<Usage> {
     let (shares, symbols): (i64, i64) = state.db.with(|c| {
         let shares = c.query_row("SELECT COALESCE(SUM(blob_size), 0) FROM shares", [], |r| r.get(0))?;
-        let symbols = c.query_row("SELECT COALESCE(SUM(size + cache_size), 0) FROM symbols", [], |r| {
-            r.get(0)
-        })?;
+        // only the index is on disk; `size` is the uploaded debug file's (informational)
+        let symbols = c.query_row("SELECT COALESCE(SUM(cache_size), 0) FROM symbols", [], |r| r.get(0))?;
         Ok((shares, symbols))
     })?;
     Ok(Usage {

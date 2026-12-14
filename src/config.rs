@@ -8,6 +8,10 @@ pub const MAX_SHARE_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
 pub const MAX_COMMENTS_PER_SHARE: i64 = 500;
 pub const CRASH_RETENTION_DAYS: i64 = 90;
+/// Symbol retention (janitor): newest stable releases kept, by semver.
+pub const SYMBOL_KEEP_STABLE: usize = 5;
+/// Symbol retention (janitor): newest pre-releases (`-beta.N`, `-rc.N`, …) kept, by semver.
+pub const SYMBOL_KEEP_PRERELEASE: usize = 2;
 /// Distinct crash reports kept per group; the group counter keeps counting beyond it.
 pub const MAX_REPORTS_PER_GROUP: i64 = 50;
 pub const MIN_TOKEN_LEN: usize = 16;

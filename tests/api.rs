@@ -666,7 +666,16 @@ async fn symbol_upload_requires_the_symbols_token() {
     assert!(!j["debug_id"].as_str().unwrap().is_empty());
     assert_eq!(t.count("symbols"), 1);
     let dir = t.dir.path().join("symbols/4.6.0/x86_64-unknown-linux-gnu");
-    assert!(dir.join("main.orig").exists() && dir.join("main.symcache").exists());
+    assert!(dir.join("main.symcache").exists());
+    let stored: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        stored,
+        ["main.symcache"],
+        "only the index is kept, never the raw debug file"
+    );
 }
 
 #[tokio::test]
@@ -695,7 +704,11 @@ async fn symbol_upload_validates_names_and_content() {
     assert_eq!(junk.status, StatusCode::BAD_REQUEST);
     assert!(junk.json()["error"].as_str().unwrap().contains("debug"));
     assert_eq!(t.count("symbols"), 0);
-    assert!(!t.dir.path().join("symbols/..").join("evil.orig").exists());
+    assert!(!t.dir.path().join("symbols/..").join("evil.symcache").exists());
+    assert!(
+        !t.dir.path().join("symbols/1").exists(),
+        "a rejected upload leaves no directory behind"
+    );
 }
 
 #[tokio::test]
@@ -1711,6 +1724,204 @@ async fn janitor_removes_orphaned_blobs_but_spares_fresh_ones() {
         "a file younger than the grace period may belong to an upload in flight"
     );
     assert!(t.blob_exists(&id), "referenced blobs are never touched");
+}
+
+// symbol retention
+
+fn age(path: &std::path::Path, secs: u64) {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    std::fs::File::open(path).unwrap().set_modified(when).unwrap();
+}
+
+fn symbol_versions(t: &T) -> Vec<String> {
+    t.state
+        .db
+        .with(|c| {
+            let mut s = c.prepare("SELECT DISTINCT version FROM symbols ORDER BY version")?;
+            let rows = s.query_map([], |r| r.get(0))?;
+            rows.collect()
+        })
+        .unwrap()
+}
+
+fn dirs_in(path: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn janitor_keeps_the_newest_two_betas_and_five_stables() {
+    let t = T::new();
+    let betas = [
+        "4.7.0-beta.1",
+        "4.7.0-beta.2",
+        "4.8.0-beta.1",
+        "4.9.0-beta.1",
+        "4.9.0-beta.2",
+    ];
+    let stables = ["4.0.0", "4.1.0", "4.2.0", "4.3.0", "4.4.0", "4.5.0", "4.6.0"];
+    for v in betas.iter().chain(&stables).chain(&["nightly"]) {
+        for target in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"] {
+            let r = t
+                .upload_symbols(
+                    &format!("version={v}&target={target}&name=lemmata.debug"),
+                    Some(SYMBOLS),
+                    FIXTURE.to_vec(),
+                )
+                .await;
+            assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        }
+    }
+    // a crash of a release about to be pruned, symbolicated while its symbols were around
+    let mut c = crash_json("boom", "src/a.rs:1:1");
+    c["version"] = json!("4.7.0-beta.1");
+    assert_eq!(t.post_json("/api/v1/crashes", c).await.json()["symbolicated"], true);
+    let before = health_symbols_bytes(&t).await;
+
+    let r = janitor::run_once(&t.state, lemmata_relay::util::now_secs()).unwrap();
+    assert_eq!(r.pruned_symbol_versions, 5, "3 betas + 2 stables: {r:?}");
+    assert_eq!(r.symbol_files_removed, 10, "two targets each: {r:?}");
+    assert!(r.symbol_bytes_freed > 0);
+
+    let kept = [
+        "4.2.0",
+        "4.3.0",
+        "4.4.0",
+        "4.5.0",
+        "4.6.0",
+        "4.9.0-beta.1",
+        "4.9.0-beta.2",
+        "nightly",
+    ];
+    assert_eq!(symbol_versions(&t), kept, "rows");
+    assert_eq!(dirs_in(&t.dir.path().join("symbols")), kept, "directories");
+    assert_eq!(t.count("symbols"), 16);
+    let after = health_symbols_bytes(&t).await;
+    assert_eq!(
+        before - after,
+        r.symbol_bytes_freed,
+        "health usage tracks what is on disk"
+    );
+
+    // the pruned release's crash keeps its names
+    let d = t.admin(Method::GET, "/admin/api/crashes", None).await.json();
+    let gid = d["groups"][0]["id"].as_str().unwrap().to_string();
+    let d = t
+        .admin(Method::GET, &format!("/admin/api/crashes/{gid}"), None)
+        .await
+        .json();
+    assert!(d["reports"][0]["symbolicated_backtrace"]
+        .as_str()
+        .unwrap()
+        .contains("relay_inner_fn"));
+
+    // idempotent, and a new beta pushes out the oldest kept one
+    let r = janitor::run_once(&t.state, lemmata_relay::util::now_secs()).unwrap();
+    assert_eq!((r.pruned_symbol_versions, r.symbol_files_removed), (0, 0));
+    t.upload_symbols(
+        "version=4.10.0-beta.1&target=x&name=lemmata.debug",
+        Some(SYMBOLS),
+        FIXTURE.to_vec(),
+    )
+    .await;
+    let r = janitor::run_once(&t.state, lemmata_relay::util::now_secs()).unwrap();
+    assert_eq!(r.pruned_symbol_versions, 1);
+    assert!(!t.dir.path().join("symbols/4.9.0-beta.1").exists());
+    assert!(t.dir.path().join("symbols/4.9.0-beta.2").exists());
+    assert!(t
+        .dir
+        .path()
+        .join("symbols/4.10.0-beta.1/x/lemmata.debug.symcache")
+        .exists());
+}
+
+async fn health_symbols_bytes(t: &T) -> u64 {
+    let j = t.admin(Method::GET, "/admin/api/health", None).await.json();
+    j["service"]["disk"]["symbols_bytes"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no service.disk.symbols_bytes in {j}"))
+}
+
+#[tokio::test]
+async fn janitor_sweeps_raw_files_interrupted_writes_and_orphan_indexes() {
+    let t = T::new();
+    let q = "version=4.9.0-beta.2&target=x86_64-unknown-linux-gnu&name=lemmata-app.debug";
+    assert_eq!(
+        t.upload_symbols(q, Some(SYMBOLS), FIXTURE.to_vec()).await.status,
+        StatusCode::CREATED
+    );
+    let root = t.dir.path().join("symbols");
+    let dir = root.join("4.9.0-beta.2/x86_64-unknown-linux-gnu");
+    // what a pre-v4.9.0 release and two OOM-killed uploads left behind
+    std::fs::write(dir.join("lemmata-app.debug.orig"), vec![0u8; 4096]).unwrap();
+    let orphan_dir = root.join("4.9.0-beta.2/aarch64-unknown-linux-gnu");
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    std::fs::write(orphan_dir.join("lemmata-app.debug.orig"), vec![0u8; 1000]).unwrap();
+    std::fs::write(orphan_dir.join("lemmata-app.debug.tmp"), vec![0u8; 500]).unwrap();
+    age(&orphan_dir.join("lemmata-app.debug.tmp"), 3600);
+    std::fs::write(dir.join("other.symcache"), b"no row").unwrap();
+    age(&dir.join("other.symcache"), 3600);
+    // fresh ones may belong to an upload in flight
+    std::fs::write(dir.join("inflight.symcache.tmp"), b"half").unwrap();
+    std::fs::write(dir.join("inflight.symcache"), b"row comes next").unwrap();
+    std::fs::write(dir.join("README"), b"unknown files are left alone").unwrap();
+    age(&orphan_dir, 3600);
+
+    let r = janitor::run_once(&t.state, lemmata_relay::util::now_secs()).unwrap();
+    assert_eq!(r.pruned_symbol_versions, 0);
+    assert_eq!(r.symbol_files_removed, 4, "{r:?}");
+    assert_eq!(r.symbol_bytes_freed, 4096 + 1000 + 500 + 6);
+    assert_eq!(
+        dirs_in(&dir),
+        [
+            "README",
+            "inflight.symcache",
+            "inflight.symcache.tmp",
+            "lemmata-app.debug.symcache"
+        ]
+    );
+    assert!(!orphan_dir.exists(), "emptied target directory is removed");
+    assert_eq!(t.count("symbols"), 1);
+
+    // symbolication still works off the index alone
+    let mut c = crash_json("boom", "src/a.rs:1:1");
+    c["version"] = json!("4.9.0-beta.2");
+    c["target"] = json!("x86_64-unknown-linux-gnu");
+    assert_eq!(t.post_json("/api/v1/crashes", c).await.json()["symbolicated"], true);
+}
+
+#[tokio::test]
+async fn reupload_replaces_a_legacy_raw_copy() {
+    let t = T::new();
+    let dir = t.dir.path().join("symbols/4.6.0/x");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.orig"), b"legacy").unwrap();
+    let r = t
+        .upload_symbols("version=4.6.0&target=x", Some(SYMBOLS), FIXTURE.to_vec())
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    assert_eq!(dirs_in(&dir), ["main.symcache"]);
+}
+
+#[tokio::test]
+async fn janitor_report_from_an_older_release_still_restores() {
+    let t = T::new();
+    t.state
+        .db
+        .meta_set(
+            "janitor_last_report",
+            r#"{"expired_shares":1,"old_crashes":0,"old_crash_groups":0,"orphan_files":0,"rate_buckets_pruned":0}"#,
+        )
+        .unwrap();
+    t.state.db.meta_set("janitor_last_run", "1800000000").unwrap();
+    let st = janitor::JanitorStatus::restore(&t.state.db, 3600);
+    let report = st.last_report.expect("old report parses");
+    assert_eq!(report.expired_shares, 1);
+    assert_eq!(report.pruned_symbol_versions, 0);
 }
 
 #[tokio::test]

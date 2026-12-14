@@ -73,9 +73,16 @@ curl -fsS -X POST \
   "https://relay.lemmata.briggen.dev/api/v1/admin/symbols?version=$VERSION&target=x86_64-pc-windows-msvc&name=lemmata.pdb"
 ```
 
-Accepts PDB, DWARF ELF (`.debug`/`.so`), Mach-O/dSYM, optionally gzip-compressed. Stored as
-`/data/symbols/{version}/{target}/{name}.orig` plus a compact `.symcache` index used for lookups.
-Several files per release (exe + dlls) are fine; they are tried in name order.
+Accepts PDB, DWARF ELF (`.debug`/`.so`), Mach-O/dSYM, optionally gzip-compressed. Converted on
+upload and stored **only** as a compact `/data/symbols/{version}/{target}/{name}.symcache` index;
+the raw debug file is never written to disk. Several files per release (exe + dlls) are fine; they
+are tried in name order.
+
+**Retention (janitor, hourly + at startup):** symbols are kept for the newest **5 stable** and the
+newest **2 pre-release** (`-beta.N`, `-rc.N`, …) versions, ordered by semver. Older versions lose
+their rows and their directory. Non-semver version strings are never pruned automatically. The
+same sweep removes legacy raw `.orig` files (pre-v4.9.0), interrupted `.tmp` writes and indexes
+without a row (both after a 10-minute grace). Already-symbolicated crash reports keep their names.
 
 ## Deployment (no Rust on the server, ever)
 

@@ -26,6 +26,7 @@ base64 = "0.22"
 getrandom = "0.3"
 regex = "1"
 flate2 = "1"
+semver = "1"
 symbolic = { version = "12", default-features = false, features = ["debuginfo", "symcache", "demangle"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }

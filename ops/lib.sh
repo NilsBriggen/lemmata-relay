@@ -130,7 +130,7 @@ verify_and_restore() {
   done
   missing="$(sqlite3 -separator / "$dest/db.sqlite" 'SELECT version, target, name FROM symbols;' \
     | while IFS= read -r p; do
-        [ -f "$dest/symbols/$p.orig" ] && [ -f "$dest/symbols/$p.symcache" ] || echo "$p"
+        [ -f "$dest/symbols/$p.symcache" ] || echo "$p"
       done)"
   [ -z "$missing" ] || { echo "symbols rows without files: $missing" >&2; return 1; }
   chown -R "$APP_UID:$APP_UID" "$dest"

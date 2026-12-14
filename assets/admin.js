@@ -200,7 +200,7 @@
     const rows = [...byRelease.values()].map((r) => h('tr', {},
       h('td', {}, h('strong', {}, r.version)),
       h('td', { class: 'mono' }, r.target),
-      h('td', {}, r.files.map((f) => h('div', { class: 'mono' }, f.name + '  ' + fmtBytes(f.size) + ' (index ' + fmtBytes(f.cache_size) + ')'))),
+      h('td', {}, r.files.map((f) => h('div', { class: 'mono' }, f.name + '  ' + fmtBytes(f.cache_size) + ' stored (debug file ' + fmtBytes(f.size) + ')'))),
       h('td', {}, fmtTime(Math.max(...r.files.map((f) => f.uploaded_at)))),
       h('td', {}, h('button', { class: 'danger', onclick: async () => {
         if (!confirm('Delete symbols for ' + r.version + ' / ' + r.target + '?')) return;
