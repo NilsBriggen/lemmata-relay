@@ -42,7 +42,9 @@ say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 SSH_OPTS=(-i "$DEPLOY_SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10
-          -o ControlMaster=auto -o "ControlPath=${TMPDIR:-/tmp}/relay-deploy-%C" -o ControlPersist=120)
+          -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/relay-deploy-%C" -o ControlPersist=120)
+# (ControlPath lives in ~/.ssh, not $TMPDIR: unix socket paths must stay < 108 bytes, and a long
+#  TMPDIR breaks ssh with "ControlPath too long".)
 
 # run COMMAND on the target (ssh or local shell)
 remote() {
