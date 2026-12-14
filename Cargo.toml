@@ -1,0 +1,43 @@
+[package]
+name = "lemmata-relay"
+version = "0.1.0"
+edition = "2021"
+description = "Opt-in crash relay and zero-knowledge PDF review shares for Lemmata"
+license = "MIT"
+publish = false
+
+[lib]
+name = "lemmata_relay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lemmata-relay"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log", "original-uri"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "time", "net", "io-util", "sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+regex = "1"
+flate2 = "1"
+symbolic = { version = "12", default-features = false, features = ["debuginfo", "symcache", "demangle"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"
+aes-gcm = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

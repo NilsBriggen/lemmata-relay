@@ -1,0 +1,59 @@
+# Production stack for relay.lemmata.briggen.dev behind an existing Traefik.
+#
+#   * image comes from `scripts/deploy.sh` (built locally, loaded over SSH; the VPS never compiles)
+#   * secrets live in ./.env next to this file on the server (see .env.example), never in git
+#   * adjust the TRAEFIK_* defaults below to match the server's Traefik (they can also be set in
+#     .env), nothing else needs to change
+services:
+  relay:
+    image: lemmata-relay:${RELAY_TAG:-latest}
+    container_name: lemmata-relay
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TRUST_PROXY: "true"            # client IPs come from Traefik's X-Forwarded-For (rate limits only)
+      DISK_CAP_BYTES: "${DISK_CAP_BYTES:-5368709120}"
+    volumes:
+      - relay-data:/data
+    networks:
+      - traefik
+    # hardening: the relay only ever writes to /data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    # SIGTERM is handled (graceful shutdown, hard exit after 2 s); don't wait the default 10 s
+    stop_grace_period: 5s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/lemmata-relay", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+      start_interval: 250ms          # Docker >= 25: probe fast while starting, so Traefik switches over in <1 s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "${TRAEFIK_NETWORK:-traefik}"
+      traefik.http.routers.lemmata-relay.rule: "Host(`relay.lemmata.briggen.dev`)"
+      traefik.http.routers.lemmata-relay.entrypoints: "${TRAEFIK_ENTRYPOINT:-websecure}"
+      traefik.http.routers.lemmata-relay.tls: "true"
+      traefik.http.routers.lemmata-relay.tls.certresolver: "${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+      traefik.http.routers.lemmata-relay.middlewares: "lemmata-relay-compress"
+      traefik.http.middlewares.lemmata-relay-compress.compress: "true"
+      traefik.http.services.lemmata-relay.loadbalancer.server.port: "8080"
+
+volumes:
+  relay-data:
+    name: lemmata-relay-data
+
+networks:
+  traefik:
+    external: true
+    name: "${TRAEFIK_NETWORK:-traefik}"

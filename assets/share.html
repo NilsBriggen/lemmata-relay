@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Review – Lemmata</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="viewer">
+
+<div id="msg" class="gate">
+  <h1 id="msg-title">Opening…</h1>
+  <p id="msg-text" class="muted">Decrypting in your browser. The key never leaves it.</p>
+</div>
+
+<div id="gate" class="gate hidden">
+  <h1>Password required</h1>
+  <p class="muted">The author protected this draft with a password. It is checked in your browser; the server never sees it.</p>
+  <form id="gate-form">
+    <input id="gate-pass" type="password" autocomplete="off" placeholder="Password" required>
+    <button class="primary" type="submit">Open</button>
+  </form>
+  <p id="gate-err" class="err" role="alert"></p>
+</div>
+
+<div id="viewer" class="hidden">
+  <div id="banner" class="banner hidden" role="status">
+    <span>New draft available — reload to see it.</span>
+    <button id="reload" type="button">Reload</button>
+  </div>
+  <header class="vbar">
+    <strong>Draft review</strong>
+    <span id="meta" class="muted"></span>
+    <span class="grow"></span>
+    <label class="muted">Your name <input id="author" maxlength="60" autocomplete="nickname"></label>
+  </header>
+  <div class="vmain">
+    <div id="pages" aria-label="Document pages"></div>
+    <aside id="side">
+      <h2>Comments (<span id="count">0</span>)</h2>
+      <div id="list"><p class="muted" id="hint">Click anywhere on a page to pin a comment.</p></div>
+      <form id="editor" class="editor hidden">
+        <strong id="editor-title">New comment</strong>
+        <textarea id="body" maxlength="3000" placeholder="Write a comment…" required></textarea>
+        <div class="row">
+          <button class="primary" type="submit" id="post">Post</button>
+          <button type="button" id="cancel">Cancel</button>
+          <span id="editor-err" class="err" role="alert"></span>
+        </div>
+        <span class="muted">Comments are encrypted in your browser before they are sent.</span>
+      </form>
+    </aside>
+  </div>
+</div>
+
+<script type="module" src="/static/share.js"></script>
+</body>
+</html>
