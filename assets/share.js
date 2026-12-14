@@ -1,6 +1,9 @@
 // Review viewer. Reads the key from the URL fragment, decrypts the PDF and all comments in this
 // browser with WebCrypto, and talks to the server in ciphertext only. See docs/CRYPTO.md.
 import * as pdfjsLib from '/static/pdf.min.mjs';
+import { createInkStore, paintStroke } from './ink.js';
+import { createPresenter } from './present.js';
+import { bakeInk, downloadBytes } from './export.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/static/pdf.worker.min.mjs';
 
@@ -66,6 +69,9 @@ const state = {
   cursor: 0,
   comments: new Map(), // comment_id -> {seq, revision, data}
   pageEls: [],
+  inkEls: [],
+  plain: null, // decrypted PDF bytes, kept in memory for the annotated export
+  exporting: false,
   numPages: 0,
   pdf: null,
   draft: null, // {page, x, y}
@@ -127,8 +133,10 @@ async function openWith(key, fromGate) {
   }
   state.key = key;
   state.revision = revision;
+  state.plain = plain;
   try {
-    state.pdf = await pdfjsLib.getDocument({ data: plain, isEvalSupported: false }).promise;
+    // pdf.js takes ownership of the buffer it is given, so hand it a copy and keep ours for export
+    state.pdf = await pdfjsLib.getDocument({ data: plain.slice(), isEvalSupported: false }).promise;
   } catch (_) {
     return fail('Cannot display', 'The decrypted file is not a PDF this viewer can open.');
   }
@@ -137,6 +145,7 @@ async function openWith(key, fromGate) {
   $('meta').textContent = 'revision ' + revision + ' · ' + state.numPages + ' page' + (state.numPages === 1 ? '' : 's');
   try { $('author').value = localStorage.getItem('lemmata-relay-author') || ''; } catch (_) { /* storage blocked */ }
   await buildPages();
+  $('present-btn').disabled = false;
   await pollComments();
   setInterval(() => { if (!document.hidden && !state.gone) pollComments(); }, POLL_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollComments(); });
@@ -153,6 +162,7 @@ async function buildPages() {
   if (observer) observer.disconnect();
   container.replaceChildren();
   state.pageEls = [];
+  state.inkEls = [];
   observer = new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) { observer.unobserve(e.target); renderPage(e.target); }
   }, { root: container, rootMargin: '800px 0px' });
@@ -165,12 +175,89 @@ async function buildPages() {
     el.style.height = Math.round((vp.height * width) / vp.width) + 'px';
     el.dataset.page = String(n);
     el.addEventListener('click', onPageClick);
+    const ro = h('canvas', 'ink-ro');
+    ro.setAttribute('aria-hidden', 'true');
+    el.append(ro);
     container.append(el);
     state.pageEls.push(el);
+    state.inkEls.push(ro);
+    paintOverlay(n);
     observer.observe(el);
   }
   renderPins();
 }
+
+// ------------------------------------------------------------------ ink (drawn in Present mode)
+const ink = createInkStore();
+
+// Read-only copy of the ink on the scrolling page view, so drawings stay visible after leaving Present.
+function paintOverlay(n) {
+  const el = state.pageEls[n - 1];
+  const cv = state.inkEls[n - 1];
+  if (!el || !cv) return;
+  const w = parseFloat(el.style.width);
+  const hgt = parseFloat(el.style.height);
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.floor(w * dpr);
+  cv.height = Math.floor(hgt * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  for (const s of ink.strokes(n)) paintStroke(ctx, s, w, hgt);
+}
+
+function refreshExportButton() {
+  $('export-btn').disabled = ink.count() === 0 || state.exporting;
+}
+ink.onChange((n) => { paintOverlay(n); refreshExportButton(); });
+
+let toastTimer = 0;
+function toast(msg, ms = 4000) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+// Bakes the strokes into the PDF in this tab and saves it locally. Nothing is sent to the relay.
+async function exportAnnotated() {
+  if (!state.plain || !ink.count() || state.exporting) return;
+  state.exporting = true;
+  refreshExportButton();
+  try {
+    downloadBytes(await bakeInk(state.plain, state.pdf, ink), 'slides-annotated.pdf');
+  } finally {
+    state.exporting = false;
+    refreshExportButton();
+  }
+}
+$('export-btn').addEventListener('click', async () => {
+  toast('Building your PDF in this browser…', 60000);
+  try { await exportAnnotated(); toast('Saved slides-annotated.pdf'); } catch (e) {
+    console.error(e);
+    toast('Could not export this PDF: ' + (e && e.message ? e.message : 'unknown error'), 8000);
+  }
+});
+
+const presenter = createPresenter({
+  getPdf: () => state.pdf,
+  store: ink,
+  onExport: exportAnnotated,
+  onExit: (page) => {
+    const el = state.pageEls[page - 1];
+    if (el) $('pages').scrollTo({ top: el.offsetTop - 16 });
+  },
+});
+$('present-btn').addEventListener('click', () => {
+  // start from the page that is currently at the top of the scrolling view
+  const top = $('pages').scrollTop;
+  const idx = state.pageEls.findIndex((el) => el.offsetTop + el.offsetHeight > top + 40);
+  presenter.enter(idx < 0 ? 1 : idx + 1);
+});
+// unsaved drawings live only in this tab: ask before it closes or reloads
+window.addEventListener('beforeunload', (ev) => {
+  if (ink.count() > 0) { ev.preventDefault(); ev.returnValue = ''; }
+});
 
 async function renderPage(el) {
   const n = Number(el.dataset.page);

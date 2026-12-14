@@ -9,7 +9,7 @@ One static Rust binary (axum + SQLite/WAL), UI and PDF.js embedded. Spec: [`SPEC
 | `POST /api/v1/crashes` | path-scrubbed crash report in, `{crash_id}` out (rate limited, 256 KB cap) |
 | `POST /api/v1/admin/symbols` | CI uploads debug symbols (`SYMBOLS_TOKEN`) |
 | `POST/GET/PUT/DELETE /api/v1/shares…` | encrypted PDF shares and comments, see [`docs/CRYPTO.md`](docs/CRYPTO.md) |
-| `GET /s/{id}#k=…` | browser review viewer (PDF.js, WebCrypto, pinned encrypted comments) |
+| `GET /s/{id}#k=…` | browser review viewer (PDF.js, WebCrypto, pinned encrypted comments, Present mode with ink) |
 | `GET /admin` | dashboard: Crashes · Symbols · Shares · Health (`ADMIN_TOKEN`) |
 | `GET /privacy` | plain-language Swiss FADP + GDPR notice |
 | `GET /api/v1/health` | status, uptime, disk usage, janitor status |
@@ -201,6 +201,7 @@ cargo test                                   # unit + integration (real SQLite, 
 cargo clippy --all-targets -- -D warnings
 scripts/share_client.py create some.pdf      # reference client; prints a review link for a local relay
 tests/fixtures/build.sh                      # rebuild the DWARF fixture used for symbolication tests
+node --test tests/js                         # ink model, PDF coordinate mapping, undo (needs Node ≥ 18; optional)
 ```
 
 Layout: `src/{app,auth,config,db,ratelimit}.rs` plumbing · `crashes.rs`, `symbols.rs`, `trace.rs` crash relay ·
@@ -209,3 +210,29 @@ Layout: `src/{app,auth,config,db,ratelimit}.rs` plumbing · `crashes.rs`, `symbo
 Browser-verified: viewer decrypts and renders a pdflatex PDF encrypted by the Python reference client (with and without
 password), posts a comment that the reference client decrypts, shows the *new draft* banner after a `PUT`, and marks
 older-revision comments after reload.
+
+## Presenter mode (browser)
+
+The viewer's **Present** button opens a fullscreen, one-slide-at-a-time view for lecture halls and touchscreens:
+
+- Navigate with ← → / PageUp / PageDown / Space, swipe, or tap (left 30 % = back, the rest = forward); `Esc` leaves.
+- Floating toolbar with 56 px touch targets: **Pointer · Pen · Marker · Eraser**, six colours plus a custom picker,
+  three widths, **Undo** (also `Ctrl+Z`), **Clear** (this slide, undoable), fold-away and top/bottom placement.
+  Shortcuts: `P` pen, `H` marker, `E` eraser, `N` pointer.
+- Ink is a `<canvas>` overlay driven by Pointer Events: mouse, finger, or stylus with pressure-sensitive width
+  (the stylus eraser end erases). Once a stylus has been seen, fingers only swipe, so a resting palm does not draw.
+  The eraser removes whole strokes. The screen is kept awake while presenting where the browser allows it.
+- **Export PDF with drawings** (toolbar or header) bakes the strokes as vector paths onto the already-decrypted PDF bytes
+  with the vendored [`pdf-lib`](assets/vendor/PDFLIB-LICENSE.txt) (MIT, loaded on first export) and saves
+  `slides-annotated.pdf`. It runs entirely in the tab: the export code issues no request except fetching `pdf-lib.min.js`
+  from this same origin, so the zero-knowledge guarantee is unchanged. Page rotation and crop boxes are respected.
+- Drawings live in memory only; the tab asks before closing or reloading while unexported ink exists.
+
+Ink code: `assets/ink.js` (model, geometry, undo), `present.js` (UI + pointer input), `export.js` (pdf-lib).
+
+## License
+
+[AGPL-3.0-only](LICENSE). Vendored third-party code keeps its own licence: PDF.js (Apache-2.0,
+[`assets/vendor/PDFJS-LICENSE.txt`](assets/vendor/PDFJS-LICENSE.txt)) and pdf-lib (MIT,
+[`assets/vendor/PDFLIB-LICENSE.txt`](assets/vendor/PDFLIB-LICENSE.txt)).
+

@@ -161,3 +161,59 @@ body.viewer { display: flex; flex-direction: column; height: 100vh; overflow: hi
   .vmain { flex-direction: column; }
   #side { width: auto; max-height: 40vh; border-left: none; border-top: 1px solid var(--line); }
 }
+
+/* ---------- presenter mode ---------- */
+.ink-ro { position: absolute; inset: 0; pointer-events: none; }
+.toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60; margin: 0;
+  background: #1c1c1a; color: #fff; padding: 10px 16px; border-radius: 8px; max-width: 90vw;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+.present {
+  position: fixed; inset: 0; z-index: 50; background: #0d0d0c; color: #fff;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; outline: none;
+}
+.present .toast { z-index: 70; bottom: auto; top: 20px; }
+.stage { position: relative; background: #fff; box-shadow: 0 0 40px rgba(0, 0, 0, 0.6); }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.stage canvas.ink {
+  z-index: 1; touch-action: none; cursor: crosshair; -webkit-tap-highlight-color: transparent;
+}
+.stage canvas.ink.nav { cursor: pointer; }
+.stage canvas.ink.erase { cursor: cell; }
+.ptoolbar {
+  position: fixed; left: 0; right: 0; margin-inline: auto; width: max-content; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 65;
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 14px;
+  max-width: min(96vw, 1400px); padding: 8px 12px;
+  background: rgba(28, 28, 26, 0.92); color: #fff; border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 18px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); touch-action: manipulation;
+}
+.ptoolbar.top { bottom: auto; top: max(14px, env(safe-area-inset-top)); }
+.ptoolbar.folded .tgroup:not(.keep) { display: none; }
+.tgroup { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.ptoolbar button {
+  min-width: 56px; min-height: 56px; padding: 0 14px; font-size: 17px; font-weight: 600; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.1); color: #fff; border: 2px solid transparent; border-radius: 12px;
+  touch-action: manipulation;
+}
+.ptoolbar button:hover { border-color: rgba(255, 255, 255, 0.5); }
+.ptoolbar button[aria-pressed="true"] { background: #fff; color: #111; }
+.ptoolbar button:disabled { opacity: 0.35; }
+.ptoolbar button.danger { color: #ff8a80; border-color: #ff8a80; background: transparent; }
+.ptoolbar button.swatch, .ptoolbar .swatch {
+  min-width: 44px; width: 44px; min-height: 44px; height: 44px; padding: 0; border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.45);
+}
+.ptoolbar button.swatch[aria-pressed="true"] { border-color: #fff; outline: 3px solid #fff; outline-offset: 2px; }
+.ptoolbar .swatch.custom {
+  display: inline-grid; place-items: center; cursor: pointer; overflow: hidden; position: relative;
+  background: conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+.ptoolbar .swatch.custom input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; cursor: pointer; }
+.tpage { min-width: 5.5em; text-align: center; font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 600; }
+.ptoolbar button:focus-visible, .ptoolbar .swatch.custom:focus-within { outline: 3px solid #7fc4ae; outline-offset: 2px; }
+@media (max-width: 700px) {
+  .ptoolbar button { min-width: 48px; min-height: 48px; padding: 0 10px; font-size: 15px; }
+  .tpage { min-width: 4.5em; font-size: 16px; }
+}

@@ -15,6 +15,10 @@ const PRIVACY_HTML: &str = include_str!("../assets/privacy.html");
 const STYLE_CSS: &str = include_str!("../assets/style.css");
 const SHARE_JS: &str = include_str!("../assets/share.js");
 const ADMIN_JS: &str = include_str!("../assets/admin.js");
+const INK_JS: &str = include_str!("../assets/ink.js");
+const PRESENT_JS: &str = include_str!("../assets/present.js");
+const EXPORT_JS: &str = include_str!("../assets/export.js");
+const PDF_LIB_JS: &[u8] = include_bytes!("../assets/vendor/pdf-lib.min.js");
 const PDF_JS: &[u8] = include_bytes!("../assets/vendor/pdf.min.mjs");
 const PDF_WORKER_JS: &[u8] = include_bytes!("../assets/vendor/pdf.worker.min.mjs");
 const ROBOTS: &str = "User-agent: *\nDisallow: /s/\nDisallow: /admin\nDisallow: /api/\n";
@@ -34,6 +38,22 @@ pub fn router() -> Router<Shared> {
         .route(
             "/static/share.js",
             get(|| async { asset("text/javascript; charset=utf-8", SHARE_JS.as_bytes()) }),
+        )
+        .route(
+            "/static/ink.js",
+            get(|| async { asset("text/javascript; charset=utf-8", INK_JS.as_bytes()) }),
+        )
+        .route(
+            "/static/present.js",
+            get(|| async { asset("text/javascript; charset=utf-8", PRESENT_JS.as_bytes()) }),
+        )
+        .route(
+            "/static/export.js",
+            get(|| async { asset("text/javascript; charset=utf-8", EXPORT_JS.as_bytes()) }),
+        )
+        .route(
+            "/static/pdf-lib.min.js",
+            get(|| async { asset("text/javascript; charset=utf-8", PDF_LIB_JS) }),
         )
         .route(
             "/static/pdf.min.mjs",
@@ -129,5 +149,41 @@ mod tests {
             assert!(!page.contains("cdn."), "CDN reference");
         }
         assert!(!SHARE_JS.contains("https://cdn"));
+    }
+
+    #[test]
+    fn presenter_and_export_never_talk_to_the_network() {
+        // Ink and the annotated PDF stay in the tab: none of the presenter code may issue a request.
+        for (name, src) in [("ink.js", INK_JS), ("present.js", PRESENT_JS), ("export.js", EXPORT_JS)] {
+            for banned in [
+                "fetch(",
+                "XMLHttpRequest",
+                "sendBeacon",
+                "WebSocket",
+                "EventSource",
+                "http://",
+                "https://",
+            ] {
+                assert!(!src.contains(banned), "{name} contains {banned}");
+            }
+        }
+        // the only network-touching script is the pdf-lib loader, from our own origin
+        assert!(EXPORT_JS.contains("/static/pdf-lib.min.js"));
+    }
+
+    #[test]
+    fn viewer_html_has_no_inline_styles_or_scripts() {
+        // style-src / script-src are 'self': inline attributes and blocks would be blocked by the CSP
+        assert!(!SHARE_HTML.contains(" style="), "inline style attribute");
+        assert!(!SHARE_HTML.contains("<style"), "inline <style>");
+        assert!(!SHARE_HTML.contains("onclick="), "inline handler");
+        assert!(!SHARE_HTML.contains("<script>"), "inline script");
+    }
+
+    #[test]
+    fn vendored_pdf_lib_needs_no_eval() {
+        // the CSP has no 'unsafe-eval'
+        let src = std::str::from_utf8(PDF_LIB_JS).unwrap();
+        assert!(!src.contains("eval(") && !src.contains("new Function"));
     }
 }

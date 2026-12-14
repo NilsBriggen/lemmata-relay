@@ -60,7 +60,7 @@ Two strictly optional companion services in one small self-hosted binary + an ad
 
 ### 4.2 Share for Review
 - `POST /api/v1/shares` — Public (rate-limited). Uploads encrypted PDF (`application/octet-stream`) + headers/metadata (`ttl_days`: 1 | 7 | 14 | 30, `password_salt?`, `nonce`). Returns `{ share_id, owner_token, revision: 1, expires_at }`.
-- `GET /s/{share_id}` — Serves the PDF.js review viewer HTML.
+- `GET /s/{share_id}` — Serves the PDF.js review viewer HTML (includes browser **Presenter mode**: fullscreen slides, Pointer-Events ink, 100% client-side "Export PDF with drawings" via vendored pdf-lib; no extra API surface).
 - `GET /api/v1/shares/{share_id}/blob` — Streams the encrypted PDF + `{ revision, expires_at, password_salt? }` headers.
 - `PUT /api/v1/shares/{share_id}` — Owner-authenticated (`owner_token`). **In-place refresh:** replaces encrypted PDF blob (encrypted with the *same* `K`), increments `revision`, and optionally resets `expires_at` (`ttl_days`). Link `#k=...` stays identical.
 - `DELETE /api/v1/shares/{share_id}` — Owner-authenticated (`owner_token`). Immediately hard-deletes blob + all comments.

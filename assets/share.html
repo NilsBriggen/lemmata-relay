@@ -34,6 +34,8 @@
     <strong>Draft review</strong>
     <span id="meta" class="muted"></span>
     <span class="grow"></span>
+    <button id="present-btn" class="primary" type="button" disabled title="Fullscreen, one slide at a time, with pen and highlighter">Present</button>
+    <button id="export-btn" type="button" disabled title="Draw something in Present mode first. Runs entirely in this browser: nothing is uploaded.">Export PDF with drawings</button>
     <label class="muted">Your name <input id="author" maxlength="60" autocomplete="nickname"></label>
   </header>
   <div class="vmain">
@@ -53,6 +55,40 @@
       </form>
     </aside>
   </div>
+</div>
+
+<p id="toast" class="toast hidden" role="status"></p>
+
+<div id="present" class="present hidden" role="dialog" aria-modal="true" aria-label="Presentation" tabindex="-1">
+  <div id="stage" class="stage"><canvas id="ink" class="ink" aria-label="Drawing layer"></canvas></div>
+  <div id="ptoolbar" class="ptoolbar" role="toolbar" aria-label="Presenter tools">
+    <div class="tgroup">
+      <button type="button" id="t-prev" aria-label="Previous slide">‹</button>
+      <span id="t-page" class="tpage" aria-live="polite">1 / 1</span>
+      <button type="button" id="t-next" aria-label="Next slide">›</button>
+    </div>
+    <div class="tgroup" id="t-tools">
+      <button type="button" data-tool="nav" aria-pressed="true" title="Tap or swipe to change slide (N)">Pointer</button>
+      <button type="button" data-tool="pen" aria-pressed="false" title="Pen (P)">Pen</button>
+      <button type="button" data-tool="hl" aria-pressed="false" title="Highlighter (H)">Marker</button>
+      <button type="button" data-tool="erase" aria-pressed="false" title="Eraser (E)">Eraser</button>
+    </div>
+    <div class="tgroup" id="t-colors" role="group" aria-label="Colour">
+      <label class="swatch custom" title="Custom colour"><input type="color" id="t-color" value="#dc2626" aria-label="Custom colour"></label>
+    </div>
+    <div class="tgroup">
+      <button type="button" id="t-size" title="Line width">Size M</button>
+      <button type="button" id="t-undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button type="button" id="t-clear" title="Clear this slide (can be undone)">Clear</button>
+      <button type="button" id="t-export" title="Export PDF with drawings. Runs in this browser: nothing is uploaded.">Export PDF</button>
+    </div>
+    <div class="tgroup keep">
+      <button type="button" id="t-move" aria-label="Move toolbar to the other edge" title="Move toolbar">⇅</button>
+      <button type="button" id="t-fold" aria-label="Hide toolbar" aria-expanded="true" title="Hide toolbar">⌄</button>
+      <button type="button" id="t-exit" class="danger" title="Leave presentation (Esc)">Exit</button>
+    </div>
+  </div>
+  <p id="p-toast" class="toast hidden" role="status"></p>
 </div>
 
 <script type="module" src="/static/share.js"></script>

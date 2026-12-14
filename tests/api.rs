@@ -301,6 +301,32 @@ async fn share_viewer_and_static_assets_are_embedded() {
 }
 
 #[tokio::test]
+async fn presenter_assets_are_embedded_and_served_as_scripts() {
+    let t = T::new();
+    let html = t.get("/s/abcDEF123").await.text();
+    for id in ["present-btn", "export-btn", "ptoolbar", "ink"] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "viewer is missing #{id}");
+    }
+    assert!(html.contains("Export PDF with drawings"));
+    for path in [
+        "/static/ink.js",
+        "/static/present.js",
+        "/static/export.js",
+        "/static/pdf-lib.min.js",
+    ] {
+        let r = t.get(path).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        assert!(
+            r.headers[header::CONTENT_TYPE].to_str().unwrap().contains("javascript"),
+            "{path}"
+        );
+        assert!(!r.body.is_empty(), "{path}");
+    }
+    // pdf-lib is the vendored library, not a stub
+    assert!(t.get("/static/pdf-lib.min.js").await.body.len() > 200_000);
+}
+
+#[tokio::test]
 async fn unknown_routes_are_json_404s() {
     let t = T::new();
     let r = t.get("/nope").await;
