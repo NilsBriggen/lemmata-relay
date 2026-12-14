@@ -10,7 +10,7 @@ One static Rust binary (axum + SQLite/WAL), UI and PDF.js embedded. Spec: [`SPEC
 | `POST /api/v1/admin/symbols` | CI uploads debug symbols (`SYMBOLS_TOKEN`) |
 | `POST/GET/PUT/DELETE /api/v1/shares…` | encrypted PDF shares and comments, see [`docs/CRYPTO.md`](docs/CRYPTO.md) |
 | `GET /s/{id}#k=…` | browser review viewer (PDF.js, WebCrypto, pinned encrypted comments, Present mode with ink) |
-| `GET /admin` | dashboard: Crashes · Symbols · Shares · Health (`ADMIN_TOKEN`) |
+| `GET /admin` | dashboard: Crashes (by group or by version, filter by version / OS / status) · Symbols · Shares · Health & backups (`ADMIN_TOKEN`) |
 | `GET /privacy` | plain-language Swiss FADP + GDPR notice |
 | `GET /api/v1/health` | status, uptime, disk usage, janitor status |
 
@@ -168,6 +168,19 @@ relay does not come up.
   so a deploy's ~2 s swap never pages anyone.
 * **disk**: alert when the filesystem holding the volume or the backups is at **≥ 80 %** (`DISK_ALERT_PERCENT`).
 * Alerts fire on state changes only (red, then recovered), with a reminder every 6 h while still red.
+
+### Health & backups in `/admin`
+
+The backup, restore-test and monitor scripts each leave a small status file in the relay's volume,
+`/data/ops-status/{backup,restore-test,monitor}.json` (root-owned, 0644, no secrets and no user data: timestamps,
+ok/error, backup stamp, size, row counts, host disk %). The relay only reads them. The **Health & backups** tab
+(`GET /admin/api/health`, admin only; the public `/api/v1/health` is unchanged) shows each job as `ok`, `failed`
+(last run failed), `stale` (last success older than 26 h for the backup, 8 days for the restore test, 15 min for the
+monitor) or `unknown` (never reported), next to service/disk/janitor status and the limits the instance enforces.
+
+Crash admin API: `GET /admin/api/crashes?status=&version=&os=` (a group matches when one of its kept reports does;
+`matched_reports` counts them) and `GET /admin/api/crashes/versions?status=&os=` (reports, groups and group statuses per
+app version, newest release first, plus the values for the filter dropdowns). Same endpoints under `/api/v1/admin/`.
 
 ### Rotating `ADMIN_TOKEN` / `SYMBOLS_TOKEN`
 

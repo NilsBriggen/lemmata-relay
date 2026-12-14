@@ -23,6 +23,7 @@ fail() {
   log "ERROR: $*"
   hc lemmata-relay-backup fail
   notify "⛔ lemmata-relay backup FAILED" "$* (stamp $STAMP)" high rotating_light
+  write_status backup fail "$*" "stamp=$STAMP"
   [ -n "$PART" ] && rm -rf "$PART"
   exit 1
 }
@@ -86,4 +87,11 @@ for i in "${!ALL[@]}"; do
   if [[ "${ALL[$i]}" < "$cutoff" ]]; then rm -rf "${BACKUP_ROOT:?}/${ALL[$i]}"; pruned=$((pruned + 1)); fi
 done
 log "retention: kept $(( ${#ALL[@]} - pruned )), pruned $pruned (keep ${BACKUP_KEEP_DAYS}d, min $BACKUP_KEEP_MIN)"
+manifest() { sed -n "s/^$1=//p" "$BACKUP_ROOT/$STAMP/MANIFEST"; }
+write_status backup ok "" "stamp=$STAMP" \
+  "size_bytes=$(du -sb "$BACKUP_ROOT/$STAMP" | cut -f1)" \
+  "rows_crash_groups=$(manifest rows_crash_groups)" "rows_crashes=$(manifest rows_crashes)" \
+  "rows_symbols=$(manifest rows_symbols)" "symbol_files=$(manifest symbol_files)" \
+  "backups_kept=$(( ${#ALL[@]} - pruned ))" "keep_days=$BACKUP_KEEP_DAYS" \
+  "backup_fs_free_bytes=$(df -PB1 "$BACKUP_ROOT" | awk 'NR==2{print $4}')"
 hc lemmata-relay-backup 0

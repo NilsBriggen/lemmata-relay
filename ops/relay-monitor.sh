@@ -36,13 +36,28 @@ fi
 data_dir="$(relay_data_dir 2>/dev/null || echo /)"
 mkdir -p "$BACKUP_ROOT" 2>/dev/null || true
 disk_problem=""
+disks=""
 while read -r pct mnt; do
   pct="${pct%\%}"
+  disks+="$mnt ${pct}%, "
   if [ "$pct" -ge "$DISK_ALERT_PERCENT" ]; then
     disk_problem+="$mnt at ${pct}% (threshold ${DISK_ALERT_PERCENT}%); "
   fi
 done < <(df -P "$data_dir" "$BACKUP_ROOT" | awk 'NR>1{print $5, $6}' | sort -u)
 if [ -n "$disk_problem" ]; then check_state disk fail "${disk_problem%; }"
 else check_state disk ok "disk usage back below ${DISK_ALERT_PERCENT}%"
+fi
+
+# ---- status for the /admin Health view (red only once it would alert: 2 strikes, or disk)
+alerting="${disk_problem%; }"
+if [ -n "$problem" ] && [ "$(cat "$strikes_f" 2>/dev/null || echo 0)" -ge 2 ]; then
+  alerting="$problem${alerting:+; $alerting}"
+fi
+if [ -z "$alerting" ]; then
+  write_status monitor ok "" "http_code=${code:-0}" "container=$cstate" "host_disks=${disks%, }" \
+    "disk_alert_percent=$DISK_ALERT_PERCENT"
+else
+  write_status monitor fail "$alerting" "http_code=${code:-0}" "container=$cstate" "host_disks=${disks%, }" \
+    "disk_alert_percent=$DISK_ALERT_PERCENT"
 fi
 exit 0

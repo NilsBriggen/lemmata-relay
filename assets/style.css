@@ -110,13 +110,22 @@ table.grid tr.click:hover td { background: color-mix(in srgb, var(--accent) 8%, 
 .badge.new { color: var(--danger); border-color: var(--danger); }
 .badge.triaged { color: var(--warn); border-color: var(--warn); }
 .badge.fixed { color: var(--ok); border-color: var(--ok); }
+.badge.ok { color: var(--ok); border-color: var(--ok); }
+.badge.stale, .badge.degraded, .badge.unknown { color: var(--warn); border-color: var(--warn); }
+.badge.failed, .badge.error { color: var(--danger); border-color: var(--danger); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0 12px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 6px 0 0 6px; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin: 12px 0; }
 .bar { height: 10px; background: var(--line); border-radius: 99px; overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); }
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; }
 .kv dt { color: var(--muted); }
-.kv dd { margin: 0; }
+.kv dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .err { color: var(--danger); }
 
 /* ---------- share viewer ---------- */

@@ -3,8 +3,8 @@
 #
 #   scripts/deploy.sh                 build + ship + swap + verify
 #   scripts/deploy.sh --skip-build    reuse dist/lemmata-relay
-#   scripts/deploy.sh --measure       also probe the public health URL every 100 ms during the swap
-#                                     and report the real outage window
+#   scripts/deploy.sh --measure       also probe the public health URL every 100 ms during the swap,
+#                                     from here and from the server (the gate), and report the outage
 #
 # Environment (all optional):
 #   DEPLOY_HOST      ssh target                          [root@89.149.215.17]
@@ -98,19 +98,37 @@ PREVIOUS="$(remote "docker inspect --format '{{.Config.Image}}' lemmata-relay 2>
 # ---------------------------------------------------------------- 5. swap (the only moment that matters)
 PROBE_LOG=""
 PROBE_PID=""
+SRV_LOG=""
+SRV_PID=""
 if [ "$MEASURE" = 1 ]; then
   PROBE_LOG="$(mktemp)"
-  say "probing $PUBLIC_URL/api/v1/health every 100 ms during the swap"
+  say "probing $PUBLIC_URL/api/v1/health every 100 ms during the swap (from here and from the server)"
   (
     while :; do
       # timestamp taken *before* the request, so a hanging probe cannot hide part of the outage
       t="$(date +%s.%N)"
-      code="$(curl -s ${CURL_OPTS:-} -o /dev/null -m 2 -w '%{http_code}' "$PUBLIC_URL/api/v1/health" || true)"
-      printf '%s %s\n' "$t" "${code:-000}"
+      out="$(curl -s ${CURL_OPTS:-} -o /dev/null -m 2 -w '%{http_code} %{time_total}' "$PUBLIC_URL/api/v1/health" || true)"
+      printf '%s %s\n' "$t" "${out:-000 2}"
       sleep 0.1
     done
   ) >"$PROBE_LOG" 2>/dev/null &
   PROBE_PID=$!
+  # The same probe on the server, still through Traefik and TLS but without this machine's uplink:
+  # a slow or lossy laptop connection otherwise reads as outage. Timestamps are the server's clock
+  # (only gaps are computed). The remote loop dies with the ssh session (SIGPIPE) or after 180 s.
+  if [ "$DEPLOY_MODE" != local ]; then
+    SRV_LOG="$(mktemp)"
+    ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" "URL='$PUBLIC_URL/api/v1/health' bash -s" >"$SRV_LOG" 2>/dev/null <<'PROBE' &
+end=$(( $(date +%s) + 180 ))
+while [ "$(date +%s)" -lt "$end" ]; do
+  t="$(date +%s.%N)"
+  out="$(curl -s -o /dev/null -m 2 -w '%{http_code} %{time_total}' "$URL" || true)"
+  printf '%s %s\n' "$t" "${out:-000 2}" || exit 0
+  sleep 0.1
+done
+PROBE
+    SRV_PID=$!
+  fi
   sleep 1   # a second of baseline
 fi
 
@@ -130,6 +148,7 @@ SWAP_END="$(date +%s.%N)"
 
 if [ "$healthy" != 1 ]; then
   [ -n "$PROBE_PID" ] && kill "$PROBE_PID" 2>/dev/null || true
+  [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
   remote "docker logs --tail 40 lemmata-relay" || true
   if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "lemmata-relay:$TAG" ]; then
     say "new container is not healthy: rolling back to $PREVIOUS (docker-compose.yml.prev)"
@@ -152,19 +171,33 @@ fi
 
 # ---------------------------------------------------------------- 7. measure
 RESULT=0
+# outage LOG -> "seconds failed total slow max_latency": first failed probe until the first success
+# after it (probe interval ~0.1 s); slow = probes slower than 0.5 s, a sign of a noisy network path
+outage() {
+  awk '
+    { t=$1; ok=($2==200); n++; lat=$3+0; if (lat > 0.5) s++; if (lat > mx) mx = lat
+      if (!ok) { f++; if (!open) { start=t; open=1 } }
+      else if (open) { gap += t-start; open=0 } }
+    END { if (open) gap += t-start; printf "%.2f %d %d %d %.2f\n", gap, f, n, s, mx }' "$1"
+}
 if [ "$MEASURE" = 1 ]; then
   sleep 2
   kill "$PROBE_PID" 2>/dev/null || true
   wait "$PROBE_PID" 2>/dev/null || true
-  # outage = first failed probe until the first success after it (probe interval ~0.1 s)
-  read -r DOWN FAILS TOTAL < <(awk '
-    { t=$1; ok=($2==200); n++
-      if (!ok) { f++; if (!open) { start=t; open=1 } }
-      else if (open) { gap += t-start; open=0 } }
-    END { if (open) gap += t-start; printf "%.2f %d %d\n", gap, f, n }' "$PROBE_LOG")
-  say "measured outage: ${DOWN}s (${FAILS} failed probes of ${TOTAL}); swap command to healthy: $(awk -v a="$SWAP_START" -v b="$SWAP_END" 'BEGIN{printf "%.2f", b-a}')s"
-  awk -v d="$DOWN" -v m="$MAX_DOWNTIME_S" 'BEGIN{exit !(d+0 <= m+0)}' || { echo "outage exceeds ${MAX_DOWNTIME_S}s" >&2; RESULT=1; }
-  rm -f "$PROBE_LOG"
+  [ -n "$SRV_PID" ] && { kill "$SRV_PID" 2>/dev/null || true; wait "$SRV_PID" 2>/dev/null || true; }
+  read -r DOWN FAILS TOTAL SLOW MAXLAT < <(outage "$PROBE_LOG")
+  say "swap command to healthy: $(awk -v a="$SWAP_START" -v b="$SWAP_END" 'BEGIN{printf "%.2f", b-a}')s"
+  say "outage seen from here:        ${DOWN}s (${FAILS} failed of ${TOTAL} probes; ${SLOW} slower than 0.5 s, max ${MAXLAT}s)"
+  GATE="$DOWN"
+  if [ -n "$SRV_LOG" ] && [ -s "$SRV_LOG" ]; then
+    read -r SDOWN SFAILS STOTAL SSLOW SMAXLAT < <(outage "$SRV_LOG")
+    say "outage seen from the server:  ${SDOWN}s (${SFAILS} failed of ${STOTAL} probes; ${SSLOW} slower than 0.5 s, max ${SMAXLAT}s)"
+    # the server-side number is the service's own outage; the local one adds this machine's network
+    GATE="$SDOWN"
+    [ "$SLOW" -gt 0 ] && echo "note: $SLOW local probes were slow, so the local figure includes network latency" >&2
+  fi
+  awk -v d="$GATE" -v m="$MAX_DOWNTIME_S" 'BEGIN{exit !(d+0 <= m+0)}' || { echo "outage ${GATE}s exceeds ${MAX_DOWNTIME_S}s" >&2; RESULT=1; }
+  rm -f "$PROBE_LOG" "$SRV_LOG"
 fi
 
 # ---------------------------------------------------------------- 8. tidy

@@ -58,25 +58,98 @@
   function flash(msg) { statusEl.textContent = msg; setTimeout(() => { if (statusEl.textContent === msg) statusEl.textContent = ''; }, 4000); }
 
   // ---------------------------------------------------------------- crashes
-  let crashFilter = '';
+  // filters apply to both views; mode 'groups' lists crash groups, 'versions' rolls reports up per release
+  const crashState = { mode: 'groups', status: '', version: '', os: '' };
+  let crashFacets = { versions: [], os: [] };
+  const qs = (o) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(o)) if (v) p.set(k, v);
+    const s = p.toString();
+    return s ? '?' + s : '';
+  };
+
+  function crashToolbar(total, noun) {
+    const sel = (key, values, allLabel) => h('select', {
+      'aria-label': allLabel,
+      onchange: (e) => { crashState[key] = e.target.value; render(); },
+    }, ['', ...values].map((v) => h('option', { value: v, selected: v === crashState[key] }, v || allLabel)));
+    // keep a filter visible even when its value has no reports left (e.g. after deleting a group)
+    const withCurrent = (list, cur) => (cur && !list.includes(cur) ? [cur, ...list] : list);
+    const modeBtn = (mode, label) => h('button', {
+      'aria-pressed': String(crashState.mode === mode),
+      onclick: () => { crashState.mode = mode; render(); },
+    }, label);
+    const anyFilter = crashState.status || crashState.version || crashState.os;
+    return h('div', { class: 'row' },
+      h('span', { class: 'seg' }, modeBtn('groups', 'Groups'), modeBtn('versions', 'By version')),
+      h('strong', {}, total + ' ' + noun + (total === 1 ? '' : 's')),
+      crashState.mode === 'groups' ? sel('version', withCurrent(crashFacets.versions, crashState.version), 'all versions') : null,
+      sel('os', withCurrent(crashFacets.os, crashState.os), 'all OSes'),
+      sel('status', ['new', 'triaged', 'fixed'], 'all statuses'),
+      anyFilter ? h('button', { onclick: () => { Object.assign(crashState, { status: '', version: '', os: '' }); render(); } }, 'Clear filters') : null);
+  }
+
+  async function loadFacets() {
+    const f = await api('GET', '/crashes/versions');
+    crashFacets = { versions: f.filters.versions, os: f.filters.os };
+    return f;
+  }
+
+  async function crashes() {
+    return crashState.mode === 'versions' ? crashVersions() : crashesList();
+  }
+
   async function crashesList() {
-    const data = await api('GET', '/crashes' + (crashFilter ? '?status=' + crashFilter : ''));
-    const filter = h('select', { onchange: (e) => { crashFilter = e.target.value; render(); } },
-      ['', 'new', 'triaged', 'fixed'].map((s) => h('option', { value: s, selected: s === crashFilter }, s || 'all statuses')));
+    const [data] = await Promise.all([
+      api('GET', '/crashes' + qs({ status: crashState.status, version: crashState.version, os: crashState.os })),
+      loadFacets(),
+    ]);
+    const filtered = crashState.version || crashState.os;
     const rows = data.groups.map((g) => h('tr', { class: 'click', onclick: () => crashDetail(g.id) },
       h('td', {}, h('span', { class: 'badge ' + g.status }, g.status)),
       h('td', {}, h('strong', {}, g.title), h('div', { class: 'muted mono' }, g.panic_location || '')),
-      h('td', {}, String(g.count)),
-      h('td', {}, g.last_version),
+      h('td', {}, filtered ? g.matched_reports + ' of ' + g.count : String(g.count)),
+      h('td', {}, g.last_version, g.versions.length > 1 ? h('div', { class: 'muted' }, g.versions.length + ' versions: ' + g.versions.join(', ')) : null),
+      h('td', {}, g.os.join(', ')),
       h('td', {}, g.symbolicated ? 'yes' : h('span', { class: 'muted' }, 'no')),
       h('td', {}, fmtTime(g.last_seen))));
     view.replaceChildren(
-      h('div', { class: 'row' }, h('strong', {}, data.total + ' crash group' + (data.total === 1 ? '' : 's')), filter),
+      crashToolbar(data.total, 'crash group'),
       data.groups.length
         ? h('table', { class: 'grid' },
-            h('thead', {}, h('tr', {}, ['Status', 'Crash', 'Reports', 'Last version', 'Symbolicated', 'Last seen'].map((t) => h('th', {}, t)))),
+            h('thead', {}, h('tr', {}, ['Status', 'Crash', filtered ? 'Matching reports' : 'Reports', 'Last version', 'OS', 'Symbolicated', 'Last seen'].map((t) => h('th', {}, t)))),
             h('tbody', {}, rows))
-        : h('p', { class: 'muted' }, 'No crash reports. 🎉'));
+        : h('p', { class: 'muted' }, filtered || crashState.status ? 'No crash groups match these filters.' : 'No crash reports. 🎉'));
+  }
+
+  async function crashVersions() {
+    // the response's `filters` are unfiltered, so this one call also refreshes the dropdowns
+    const data = await api('GET', '/crashes/versions' + qs({ status: crashState.status, os: crashState.os }));
+    crashFacets = { versions: data.filters.versions, os: data.filters.os };
+    const rows = data.versions.map((v) => h('tr', {
+      class: 'click',
+      title: 'Show the crash groups of ' + v.version,
+      onclick: () => { Object.assign(crashState, { mode: 'groups', version: v.version }); render(); },
+    },
+      h('td', {}, h('strong', {}, v.version)),
+      h('td', {}, String(v.reports)),
+      h('td', {}, String(v.groups)),
+      h('td', {},
+        v.groups_by_status.new ? h('span', { class: 'badge new' }, v.groups_by_status.new + ' new') : null, ' ',
+        v.groups_by_status.triaged ? h('span', { class: 'badge triaged' }, v.groups_by_status.triaged + ' triaged') : null, ' ',
+        v.groups_by_status.fixed ? h('span', { class: 'badge fixed' }, v.groups_by_status.fixed + ' fixed') : null),
+      h('td', {}, v.os.join(', ')),
+      h('td', {}, v.symbolicated_reports + ' / ' + v.reports),
+      h('td', {}, fmtTime(v.first_seen)),
+      h('td', {}, fmtTime(v.last_seen))));
+    view.replaceChildren(
+      crashToolbar(data.versions.length, 'version'),
+      h('p', { class: 'muted' }, 'Kept reports per app version (newest release first). Click a version to see its crash groups.'),
+      data.versions.length
+        ? h('table', { class: 'grid' },
+            h('thead', {}, h('tr', {}, ['Version', 'Reports', 'Groups', 'Group status', 'OS', 'Symbolicated', 'First seen', 'Last seen'].map((t) => h('th', {}, t)))),
+            h('tbody', {}, rows))
+        : h('p', { class: 'muted' }, 'No crash reports match these filters.'));
   }
 
   async function crashDetail(id) {
@@ -167,39 +240,85 @@
         : h('p', { class: 'muted' }, 'No active shares.'));
   }
 
-  // ---------------------------------------------------------------- health
+  // ---------------------------------------------------------------- health & backups
+  const badge = (state) => h('span', { class: 'badge ' + state }, state);
+  function fmtAge(sec) { return sec == null ? '–' : fmtDuration(sec) + ' ago'; }
+
+  function opsCard(title, c, explain, fields) {
+    return h('div', { class: 'card' },
+      h('h3', {}, title + ' ', badge(c.state)),
+      h('p', { class: 'muted' }, explain),
+      h('dl', { class: 'kv' },
+        h('dt', {}, 'Last run'), h('dd', {}, fmtTime(c.last_run_at)),
+        h('dt', {}, 'Last success'), h('dd', {}, c.last_ok_at ? fmtTime(c.last_ok_at) + ' (' + fmtAge(c.age_seconds) + ')' : 'never'),
+        h('dt', {}, 'Stale after'), h('dd', {}, fmtDuration(c.max_age_seconds || 0)),
+        c.error ? [h('dt', {}, 'Error'), h('dd', { class: 'err' }, c.error)] : null,
+        fields.filter(([, v]) => v != null && v !== '').flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))])));
+  }
+
   async function health() {
-    const res = await fetch('/api/v1/health', { credentials: 'same-origin' });
-    const d = await res.json();
-    const j = d.janitor || {};
-    const pct = Math.min(100, d.disk ? d.disk.used_percent : 0);
+    const d = await api('GET', '/health');
+    const s = d.service || {};
+    const j = s.janitor || {};
+    const ops = d.ops || {};
+    const b = ops.backup || {}, rt = ops.restore_test || {}, mon = ops.monitor || {};
+    const L = d.limits || {};
+    const pct = Math.min(100, s.disk ? s.disk.used_percent : 0);
     const runNow = h('button', { onclick: async () => {
       const r = await api('POST', '/janitor/run', {}); flash('Janitor ran: ' + JSON.stringify(r.report)); health().catch(fail);
     } }, 'Run janitor now');
+    const rate = (r) => (r ? r.burst + ' burst, ' + r.per_hour + '/h' : '–');
     view.replaceChildren(
+      h('div', { class: 'row' },
+        h('strong', {}, 'Service '), badge(s.status || 'unknown'),
+        h('strong', {}, 'Backups & monitoring '), badge(ops.state || 'unknown'),
+        h('button', { onclick: () => health().catch(fail) }, 'Refresh')),
+      h('div', { class: 'cards' },
+        h('div', { class: 'card' },
+          h('h3', {}, 'Service ', badge(s.status || 'unknown')),
+          h('dl', { class: 'kv' },
+            h('dt', {}, 'Version'), h('dd', {}, s.version || '–'),
+            h('dt', {}, 'Uptime'), h('dd', {}, fmtDuration(s.uptime_seconds || 0)))),
+        s.disk ? h('div', { class: 'card' },
+          h('h3', {}, 'Relay storage (' + fmtBytes(s.disk.used_bytes) + ' of ' + fmtBytes(s.disk.cap_bytes) + ', ' + s.disk.used_percent + '%)'),
+          h('div', { class: 'bar' }, (() => { const f = h('div'); f.style.width = pct + '%'; return f; })()),
+          h('dl', { class: 'kv' },
+            h('dt', {}, 'Shares'), h('dd', {}, fmtBytes(s.disk.shares_bytes)),
+            h('dt', {}, 'Symbols'), h('dd', {}, fmtBytes(s.disk.symbols_bytes)),
+            h('dt', {}, 'Database'), h('dd', {}, fmtBytes(s.disk.db_bytes)))) : null,
+        h('div', { class: 'card' },
+          h('h3', {}, 'Janitor ', badge(j.last_ok == null ? 'unknown' : j.last_ok ? 'ok' : 'failed')),
+          h('dl', { class: 'kv' },
+            h('dt', {}, 'Last run'), h('dd', {}, fmtTime(j.last_run_at)),
+            h('dt', {}, 'Result'), h('dd', {}, j.last_ok == null ? 'not run yet' : j.last_ok ? 'ok' : 'failed: ' + (j.last_error || '')),
+            h('dt', {}, 'Interval'), h('dd', {}, fmtDuration(j.interval_secs || 0)),
+            h('dt', {}, 'Last sweep'), h('dd', { class: 'mono' }, j.last_report ? JSON.stringify(j.last_report) : '–')),
+          h('div', { class: 'row' }, runNow))),
+      h('h2', {}, 'Backups & monitoring'),
+      h('p', { class: 'muted' }, 'Reported by the host\'s ops scripts (cron, UTC). Backups hold crash reports and symbols only: shares and comments are never backed up.'),
+      h('div', { class: 'cards' },
+        opsCard('Nightly backup', b, 'sqlite3 .backup + symbols, daily 01:30 UTC', [
+          ['Backup', b.stamp], ['Size', b.size_bytes != null ? fmtBytes(b.size_bytes) : null],
+          ['Crash reports', b.rows_crashes], ['Crash groups', b.rows_crash_groups],
+          ['Symbol files', b.symbol_files], ['Backups kept', b.backups_kept != null ? b.backups_kept + ' (' + b.keep_days + ' days)' : null],
+          ['Backup disk free', b.backup_fs_free_bytes != null ? fmtBytes(b.backup_fs_free_bytes) : null]]),
+        opsCard('Restore test', rt, 'restores the newest backup and boots the deployed image on it, Sundays 01:45 UTC', [
+          ['Backup tested', rt.backup], ['Image', rt.image], ['Crash reports', rt.rows_crashes]]),
+        opsCard('Monitor', mon, 'public health + container + host disk, every 5 minutes', [
+          ['HTTP', mon.http_code], ['Container', mon.container], ['Host disks', mon.host_disks],
+          ['Alert at', mon.disk_alert_percent != null ? mon.disk_alert_percent + '%' : null]])),
+      h('h2', {}, 'Enforced limits'),
       h('div', { class: 'card' },
-        h('h3', {}, 'Status: ' + d.status),
         h('dl', { class: 'kv' },
-          h('dt', {}, 'Version'), h('dd', {}, d.version),
-          h('dt', {}, 'Uptime'), h('dd', {}, fmtDuration(d.uptime_seconds)))),
-      d.disk ? h('div', { class: 'card' },
-        h('h3', {}, 'Disk (' + fmtBytes(d.disk.used_bytes) + ' of ' + fmtBytes(d.disk.cap_bytes) + ', ' + d.disk.used_percent + '%)'),
-        h('div', { class: 'bar' }, (() => { const f = h('div'); f.style.width = pct + '%'; return f; })()),
-        h('dl', { class: 'kv' },
-          h('dt', {}, 'Shares'), h('dd', {}, fmtBytes(d.disk.shares_bytes)),
-          h('dt', {}, 'Symbols'), h('dd', {}, fmtBytes(d.disk.symbols_bytes)),
-          h('dt', {}, 'Database'), h('dd', {}, fmtBytes(d.disk.db_bytes)))) : null,
-      h('div', { class: 'card' },
-        h('h3', {}, 'Janitor'),
-        h('dl', { class: 'kv' },
-          h('dt', {}, 'Last run'), h('dd', {}, fmtTime(j.last_run_at)),
-          h('dt', {}, 'Result'), h('dd', {}, j.last_ok == null ? 'not run yet' : j.last_ok ? 'ok' : 'failed: ' + (j.last_error || '')),
-          h('dt', {}, 'Interval'), h('dd', {}, fmtDuration(j.interval_secs || 0)),
-          h('dt', {}, 'Last sweep'), h('dd', { class: 'mono' }, j.last_report ? JSON.stringify(j.last_report) : '–')),
-        h('div', { class: 'row' }, runNow)));
+          h('dt', {}, 'Crash report'), h('dd', {}, '≤ ' + fmtBytes(L.max_crash_bytes || 0) + ', kept ' + L.crash_retention_days + ' days, ' + L.max_reports_per_group + ' per group'),
+          h('dt', {}, 'Share'), h('dd', {}, '≤ ' + fmtBytes(L.max_share_bytes || 0) + ', TTL ' + (L.share_ttl_days || []).join(' / ') + ' days (default ' + L.default_share_ttl_days + ')'),
+          h('dt', {}, 'Comments'), h('dd', {}, '≤ ' + fmtBytes(L.max_comment_bytes || 0) + ' each, ' + L.max_comments_per_share + ' per share'),
+          h('dt', {}, 'Symbols upload'), h('dd', {}, '≤ ' + fmtBytes(L.max_symbol_bytes || 0)),
+          h('dt', {}, 'Disk cap'), h('dd', {}, fmtBytes(L.disk_cap_bytes || 0)),
+          h('dt', {}, 'Rate limits / IP'), h('dd', {}, 'crashes ' + rate((L.rate_limits || {}).crash) + '; share writes ' + rate((L.rate_limits || {}).share_write) + '; comments ' + rate((L.rate_limits || {}).comment)))));
   }
 
-  const tabs = { crashes: crashesList, symbols, shares, health };
+  const tabs = { crashes, symbols, shares, health };
   function render() {
     statusEl.textContent = '';
     document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === currentTab)));

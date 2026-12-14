@@ -1788,3 +1788,170 @@ async fn admin_can_trigger_the_janitor() {
     assert_eq!(r.json()["report"]["expired_shares"], 0);
     assert!(t.get("/api/v1/health").await.json()["janitor"]["last_run_at"].is_i64());
 }
+
+// ------------------------------------------------------------------------------------------
+// v4.8.0 admin: crashes by version, health & backup view
+// ------------------------------------------------------------------------------------------
+
+fn crash_on(msg: &str, location: &str, version: &str, os: &str) -> Value {
+    let mut c = crash_json(msg, location);
+    c["version"] = json!(version);
+    c["os"] = json!(os);
+    c
+}
+
+#[tokio::test]
+async fn crashes_can_be_filtered_by_version_os_and_status() {
+    let t = T::new();
+    // group A: 4.7.0/windows twice + 4.8.0/linux once; group B: 4.8.0/macos once
+    for (v, os) in [("4.7.0", "windows"), ("4.7.0", "windows"), ("4.8.0", "linux")] {
+        let r = t
+            .post_json("/api/v1/crashes", crash_on("bug a", "src/a.rs:1:1", v, os))
+            .await;
+        assert_eq!(r.status, StatusCode::CREATED);
+    }
+    let b = t
+        .post_json("/api/v1/crashes", crash_on("bug b", "src/b.rs:2:1", "4.8.0", "macos"))
+        .await
+        .json();
+    let gb = b["group_id"].as_str().unwrap();
+
+    let tr = &t;
+    let list = |q: &'static str| async move { tr.admin(Method::GET, &format!("/admin/api/crashes{q}"), None).await };
+
+    let all = list("").await.json();
+    assert_eq!(all["total"], 2);
+    let a = all["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["title"].as_str().unwrap().contains("bug a"))
+        .unwrap();
+    assert_eq!(a["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(a["matched_reports"], 3);
+
+    let v470 = list("?version=4.7.0").await.json();
+    assert_eq!(v470["total"], 1);
+    assert_eq!(v470["groups"][0]["matched_reports"], 2);
+
+    let v480 = list("?version=4.8.0").await.json();
+    assert_eq!(v480["total"], 2);
+    let mac = list("?version=4.8.0&os=macos").await.json();
+    assert_eq!(mac["total"], 1);
+    assert_eq!(mac["groups"][0]["id"], gb);
+    assert_eq!(list("?os=freebsd").await.json()["total"], 0);
+    // empty values mean "any", like the dashboard's "all" options
+    assert_eq!(list("?version=&os=&status=").await.json()["total"], 2);
+
+    t.admin(
+        Method::PATCH,
+        &format!("/admin/api/crashes/{gb}"),
+        Some(json!({ "status": "fixed" })),
+    )
+    .await;
+    assert_eq!(list("?version=4.8.0&status=fixed").await.json()["total"], 1);
+    assert_eq!(list("?version=4.7.0&status=fixed").await.json()["total"], 0);
+
+    // filters are validated like the ingest side
+    assert_eq!(list("?version=../x").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(list("?status=bogus").await.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn crashes_roll_up_per_version_newest_release_first() {
+    let t = T::new();
+    for (msg, v, os) in [
+        ("bug a", "4.9.1", "windows"),
+        ("bug a", "4.10.0", "linux"),
+        ("bug b", "4.10.0", "windows"),
+        ("bug b", "4.10.0", "windows"),
+    ] {
+        t.post_json("/api/v1/crashes", crash_on(msg, &format!("src/{msg}.rs:1:1"), v, os))
+            .await;
+    }
+    let r = t.admin(Method::GET, "/admin/api/crashes/versions", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let j = r.json();
+    let vs = j["versions"].as_array().unwrap();
+    assert_eq!(vs.len(), 2);
+    assert_eq!(vs[0]["version"], "4.10.0", "numeric, not lexical, order");
+    assert_eq!(vs[0]["reports"], 3);
+    assert_eq!(vs[0]["groups"], 2);
+    assert_eq!(vs[0]["groups_by_status"]["new"], 2);
+    assert_eq!(vs[0]["os"].as_array().unwrap().len(), 2);
+    assert_eq!(vs[1]["version"], "4.9.1");
+    assert_eq!(j["filters"]["versions"], json!(["4.10.0", "4.9.1"]));
+    assert_eq!(j["filters"]["os"], json!(["linux", "windows"]));
+
+    let linux = t
+        .admin(Method::GET, "/admin/api/crashes/versions?os=linux", None)
+        .await
+        .json();
+    assert_eq!(linux["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(linux["versions"][0]["reports"], 1);
+    let fixed = t
+        .admin(Method::GET, "/admin/api/crashes/versions?status=fixed", None)
+        .await
+        .json();
+    assert!(fixed["versions"].as_array().unwrap().is_empty());
+
+    // admin only, on both mount points
+    assert_eq!(
+        t.get("/admin/api/crashes/versions").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        t.get("/api/v1/admin/crashes/versions").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        t.admin(Method::GET, "/api/v1/admin/crashes/versions", None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn admin_health_shows_backup_status_and_limits_but_public_health_does_not() {
+    let t = T::new();
+    assert_eq!(t.get("/admin/api/health").await.status, StatusCode::UNAUTHORIZED);
+
+    let j = t.admin(Method::GET, "/admin/api/health", None).await.json();
+    assert_eq!(j["service"]["status"], "ok");
+    assert_eq!(j["ops"]["state"], "unknown", "no ops script has reported yet");
+    assert_eq!(j["limits"]["max_share_bytes"], 25 * 1024 * 1024);
+    assert_eq!(j["limits"]["max_crash_bytes"], 256 * 1024);
+    assert_eq!(j["limits"]["share_ttl_days"], json!([1, 7, 14, 30]));
+    assert!(j["limits"]["rate_limits"]["crash"]["burst"].is_u64());
+
+    // what the host's relay-backup.sh writes
+    let dir = t.dir.path().join("ops-status");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = lemmata_relay::util::now_secs();
+    std::fs::write(
+        dir.join("backup.json"),
+        json!({ "ok": true, "last_run_at": now - 60, "last_ok_at": now - 60, "stamp": "20261214T013000Z",
+                "size_bytes": 1234, "backups_kept": 3 })
+        .to_string(),
+    )
+    .unwrap();
+    let j = t.admin(Method::GET, "/admin/api/health", None).await.json();
+    assert_eq!(j["ops"]["backup"]["state"], "ok");
+    assert_eq!(j["ops"]["backup"]["stamp"], "20261214T013000Z");
+    assert_eq!(j["ops"]["restore_test"]["state"], "unknown");
+
+    std::fs::write(
+        dir.join("backup.json"),
+        json!({ "ok": false, "last_run_at": now, "last_ok_at": now - 60, "error": "rsync failed" }).to_string(),
+    )
+    .unwrap();
+    let j = t.admin(Method::GET, "/admin/api/health", None).await.json();
+    assert_eq!(j["ops"]["backup"]["state"], "failed");
+    assert_eq!(j["ops"]["state"], "failed");
+
+    // the public endpoint stays as it was: no ops or limits details for the internet
+    let public = t.get("/api/v1/health").await.json();
+    assert!(public.get("ops").is_none() && public.get("limits").is_none());
+    assert_eq!(public["status"], "ok");
+}

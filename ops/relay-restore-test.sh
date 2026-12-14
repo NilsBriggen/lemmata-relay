@@ -23,10 +23,12 @@ fail() {
   log "FAILED: $*"
   hc lemmata-relay-restore-test fail
   notify "⛔ lemmata-relay restore test FAILED" "$* (backup ${SRC##*/})" high rotating_light
+  write_status restore-test fail "$*" "backup=${SRC##*/}" "image=${IMAGE:-unknown}"
   exit 1
 }
 
 hc lemmata-relay-restore-test start
+IMAGE=""
 [ -n "$SRC" ] && [ -d "$SRC" ] || fail "no backup found in $BACKUP_ROOT"
 IMAGE="${RESTORE_TEST_IMAGE:-$(docker inspect --format '{{.Config.Image}}' "$RELAY_CONTAINER" 2>/dev/null || true)}"
 [ -n "$IMAGE" ] || fail "cannot tell which image to test with (is $RELAY_CONTAINER running?)"
@@ -67,4 +69,6 @@ syms="$(sqlite3 "$TMP/data/db.sqlite" 'SELECT count(*) FROM symbols;')"
 [ "$syms" = "$(sed -n 's/^rows_symbols=//p' "$SRC/MANIFEST")" ] || fail "symbols rows changed after boot"
 
 log "ok: ${SRC##*/} verified (checksums, integrity, row counts, symbol files) and served healthy by $IMAGE ($(grep -E '^rows_(crash_groups|crashes|symbols)=' "$SRC/MANIFEST" | tr '\n' ' '))"
+write_status restore-test ok "" "backup=${SRC##*/}" "image=$IMAGE" \
+  "rows_crashes=$(sed -n 's/^rows_crashes=//p' "$SRC/MANIFEST")" "rows_symbols=$syms"
 hc lemmata-relay-restore-test 0

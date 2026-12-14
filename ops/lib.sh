@@ -54,6 +54,42 @@ notify() {
 # hc SLUG [start|fail|<exit code>]   dead man's switch, if the helper exists
 hc() { [ -x "$HC_PING" ] && "$HC_PING" "$@" >/dev/null 2>&1; return 0; }
 
+# write_status NAME ok|fail [ERROR] [key=value ...]
+# Leaves <relay data>/ops-status/NAME.json for the relay's /admin Health view (read-only there):
+#   {"ok", "last_run_at", "last_ok_at", "error", ...key/value pairs}   (integers stay numbers)
+# last_ok_at survives failed runs, so the dashboard can say "failing since". World-readable (0644, the
+# relay runs as $APP_UID), so never put secrets or user data in it. Never fails the caller.
+write_status() {
+  local name="$1" result="$2" err="${3:-}" data dir f now ok=false last_ok extra='{}' kv k v
+  shift 2; [ $# -gt 0 ] && shift
+  data="$(relay_data_dir 2>/dev/null)" || return 0
+  [ -n "$data" ] && [ -d "$data" ] || return 0
+  dir="$data/ops-status"
+  mkdir -p "$dir" 2>/dev/null && chmod 755 "$dir" 2>/dev/null || { log "cannot create $dir"; return 0; }
+  f="$dir/$name.json"; now="$(date +%s)"
+  last_ok="$(jq -r '.last_ok_at // empty' "$f" 2>/dev/null || true)"
+  [[ "$last_ok" =~ ^[0-9]+$ ]] || last_ok=null
+  if [ "$result" = ok ]; then ok=true; last_ok="$now"; fi
+  for kv in "$@"; do
+    k="${kv%%=*}"; v="${kv#*=}"
+    if [[ "$v" =~ ^(0|-?[1-9][0-9]{0,17})$ ]]; then
+      extra="$(jq -c --arg k "$k" --argjson v "$v" '. + {($k): $v}' <<<"$extra" 2>/dev/null || echo "$extra")"
+    else
+      extra="$(jq -c --arg k "$k" --arg v "$v" '. + {($k): $v}' <<<"$extra" 2>/dev/null || echo "$extra")"
+    fi
+  done
+  if jq -n --argjson extra "$extra" --argjson ok "$ok" --argjson now "$now" --argjson last_ok "$last_ok" \
+       --arg err "$err" \
+       '$extra + {ok: $ok, last_run_at: $now, last_ok_at: $last_ok,
+                  error: (if $err == "" then null else $err end)}' >"$f.tmp" 2>/dev/null \
+     && chmod 644 "$f.tmp" && mv -f "$f.tmp" "$f"; then
+    :
+  else
+    rm -f "$f.tmp"; log "could not write $f"
+  fi
+  return 0
+}
+
 # Alert only when a check changes state (plus a reminder every ALERT_REPEAT_SECS while red).
 # check_state NAME ok|fail MESSAGE
 check_state() {
